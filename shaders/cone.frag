@@ -4,6 +4,8 @@ layout(location = 0) in vec3 fragPosition;
 layout(location = 1) in vec3 fragNormal;
 layout(location = 2) in vec3 fragColor;
 layout(location = 3) in vec2 fragUV;
+layout(location = 4) in vec4 fragSunPosition;
+layout(location = 5) in vec4 fragSpotPosition;
 layout(location = 0) out vec4 outColor;
 
 struct PointLight { vec3 position; float intensity; vec3 color; float _pad; };
@@ -20,10 +22,16 @@ layout(std140, set = 0, binding = 0) uniform SceneUniforms {
     uint spot_light_count;
     uint _pad4;
     uint _pad5;
+    mat4 sun_shadow_projection;
+    mat4 spot_shadow_projection;
+    ivec4 shadow_options; // x: sun enabled; y: selected spotlight or -1
 } scene_uniforms;
 
 layout(std430, set = 0, binding = 1) readonly buffer PointLightsBuffer { PointLight point_lights[]; };
 layout(std430, set = 0, binding = 2) readonly buffer SpotLightsBuffer  { SpotLight  spot_lights[];  };
+
+layout(set = 0, binding = 3) uniform sampler2DShadow sun_shadow_map;
+layout(set = 0, binding = 4) uniform sampler2DShadow spot_shadow_map;
 
 // <<< ЛАБ.3: set 1 = материал, три кортежа изображение-сэмплер
 layout(set = 1, binding = 0) uniform sampler2D albedo_tex;
@@ -85,6 +93,21 @@ vec3 blinnPhong(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 base_color, vec3 spe
         ? pow(max(dot(N, H), 0.0), max(model_uniforms.shininess, 1.0))
         : 0.0;
     return (ndotl * base_color + spec * spec_color) * radiance;
+}
+
+// Vulkan NDC: XY in [-1,1], depth already in [0,1].
+float shadowVisibility(sampler2DShadow map, vec4 clip) {
+    if (clip.w <= 0.0) return 1.0;
+    vec3 q = clip.xyz / clip.w;
+    q.xy = q.xy * 0.5 + 0.5;
+    if (any(lessThan(q, vec3(0.0))) || any(greaterThanEqual(q, vec3(1.0))))
+        return 1.0;
+    vec2 texel = 1.0 / vec2(textureSize(map, 0));
+    float sum = 0.0;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x)
+            sum += texture(map, vec3(q.xy + vec2(x,y) * texel, q.z));
+    return sum / 9.0;
 }
 
 void main() {
@@ -173,7 +196,9 @@ void main() {
     vec3 total = scene_uniforms.ambient_light * base_color;
 
     vec3 Ld = normalize(-scene_uniforms.directional_light_direction);
-    total += blinnPhong(N, V, Ld, scene_uniforms.directional_light_color, base_color, spec_color);
+    float sun_visibility = scene_uniforms.shadow_options.x != 0
+        ? shadowVisibility(sun_shadow_map, fragSunPosition) : 1.0;
+    total += sun_visibility * blinnPhong(N, V, Ld, scene_uniforms.directional_light_color, base_color, spec_color);
 
     for (uint i = 0u; i < scene_uniforms.point_light_count; ++i) {
         vec3 to_light = point_lights[i].position - fragPosition;
@@ -193,7 +218,9 @@ void main() {
         float eps = max(cos_inner - cos_outer, 1e-4);
         float cone = clamp((cos_theta - cos_outer) / eps, 0.0, 1.0);
         float att = spot_lights[i].intensity / d2;
-        total += blinnPhong(N, V, L, spot_lights[i].color * (att * cone), base_color, spec_color);
+        float spot_visibility = int(i) == scene_uniforms.shadow_options.y
+            ? shadowVisibility(spot_shadow_map, fragSpotPosition) : 1.0;
+        total += spot_visibility * blinnPhong(N, V, L, spot_lights[i].color * (att * cone), base_color, spec_color);
     }
 
     total = total / (1.0 + total);

@@ -104,6 +104,7 @@ bool upload_device_local(const void* data, VkDeviceSize size,
     Buffer staging{};
     if (!create(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, staging)) return false;
     std::memcpy(staging.mapped, data, static_cast<size_t>(size));
+    vmaFlushAllocation(graphics::internal::context.allocator, staging.allocation, 0, VK_WHOLE_SIZE);
 
     if (!create_device_local(size, usage, out_buffer)) {
         destroy(staging);

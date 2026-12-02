@@ -119,6 +119,7 @@ bool build(const uint8_t* rgba, uint32_t w, uint32_t h, Texture& out, const Crea
     vk_buffer::Buffer staging{};
     if (!vk_buffer::create(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, staging)) return false;
     std::memcpy(staging.mapped, rgba, static_cast<size_t>(size));
+    vmaFlushAllocation(graphics::internal::context.allocator, staging.allocation, 0, VK_WHOLE_SIZE);
 
     uint32_t levels = 1;
     if (info.generate_mips) {

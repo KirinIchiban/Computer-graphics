@@ -4,9 +4,9 @@ include(FetchContent)
 project(vulkan-starter-app LANGUAGES C CXX)
 
 add_executable(${PROJECT_NAME} source/main.cpp source/graphics_internal.cpp source/application.cpp source/vk_buffer.cpp source/vk_texture.cpp)
-target_include_directories(vulkan-starter-app PRIVATE external/stb)
+target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/external/stb")
 
-if(LINUX)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 elseif(APPLE)
 	target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
@@ -25,7 +25,12 @@ endif()
 
 set_target_properties(${PROJECT_NAME} PROPERTIES CXX_STANDARD_REQUIRED TRUE CXX_STANDARD 20)
 
-target_compile_definitions(${PROJECT_NAME} PRIVATE -DSHADER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/shaders/" TEXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/textures/")
+# Generated SPIR-V files live in the build tree; original textures stay intact.
+set(SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
+target_compile_definitions(${PROJECT_NAME} PRIVATE
+    SHADER_DIR="${SHADER_OUTPUT_DIR}/"
+    TEXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/textures/"
+)
 
 FetchContent_Declare(
 	glfw
@@ -91,36 +96,49 @@ target_sources(${PROJECT_NAME} PRIVATE
 	${imgui_SOURCE_DIR}/imgui_demo.cpp
 )
 
-add_custom_command(TARGET vulkan-starter-app POST_BUILD
+# Copy the original assets alongside the executable.
+add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
-        ${CMAKE_CURRENT_SOURCE_DIR}/assets $<TARGET_FILE_DIR:vulkan-starter-app>/assets)
-		
-# Compile shaders
-find_program(GLSLC_FOUND glslc)
-if(GLSLC_FOUND)
-	set(_SHADER_BINARIES)
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets"
+        "$<TARGET_FILE_DIR:${PROJECT_NAME}>/assets"
+    VERBATIM
+)
 
-	macro(compile_shader SHADER_FILE)
-		set(SHADER_SOURCE ${CMAKE_SOURCE_DIR}/shaders/${SHADER_FILE})
-		set(SHADER_BINARY ${SHADER_FILE}.spv)
-		set(SHADER_BINARY_PATH ${CMAKE_SOURCE_DIR}/shaders/${SHADER_BINARY})
-
-		add_custom_command(
-			OUTPUT ${SHADER_BINARY_PATH}
-			COMMAND glslc ${SHADER_SOURCE} -o ${SHADER_BINARY_PATH}
-			DEPENDS ${SHADER_SOURCE}
-			COMMENT "Compiling ${SHADER_FILE} shader"
-		)
-
-		list(APPEND _SHADER_BINARIES ${SHADER_BINARY_PATH})
-	endmacro()
-
-	# To compile shader file, use compile_shader function with a file name
-	# of a shader inside shaders directory. See example below:
-
-	compile_shader(cone.vert)
-	compile_shader(cone.frag)
-
-	add_custom_target(shaders DEPENDS ${_SHADER_BINARIES})
-	add_dependencies(${PROJECT_NAME} shaders)
+# Lab 4: compile both main shaders and the depth-only shadow shader.
+# Vulkan SDK is required; never silently fall back to old Lab 3 SPIR-V.
+if(Vulkan_GLSLC_EXECUTABLE AND EXISTS "${Vulkan_GLSLC_EXECUTABLE}")
+    set(GLSLC_EXECUTABLE "${Vulkan_GLSLC_EXECUTABLE}")
+else()
+    find_program(GLSLC_EXECUTABLE NAMES glslc
+        HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
 endif()
+if(NOT GLSLC_EXECUTABLE)
+    message(FATAL_ERROR "glslc not found. Install Vulkan SDK 1.3 or newer and set VULKAN_SDK/PATH.")
+endif()
+
+set(SHADER_FILES
+    cone.vert
+    cone.frag
+    shadowmapping.vert
+)
+set(SHADER_BINARIES)
+foreach(SHADER_FILE IN LISTS SHADER_FILES)
+    set(SHADER_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER_FILE}")
+    set(SHADER_BINARY "${SHADER_OUTPUT_DIR}/${SHADER_FILE}.spv")
+    if(NOT EXISTS "${SHADER_SOURCE}")
+        message(FATAL_ERROR "Missing shader: ${SHADER_SOURCE}")
+    endif()
+    add_custom_command(
+        OUTPUT "${SHADER_BINARY}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUTPUT_DIR}"
+        COMMAND "${GLSLC_EXECUTABLE}" --target-env=vulkan1.3
+            "${SHADER_SOURCE}" -o "${SHADER_BINARY}"
+        DEPENDS "${SHADER_SOURCE}" "${GLSLC_EXECUTABLE}"
+        COMMENT "Compiling ${SHADER_FILE} for Vulkan 1.3"
+        VERBATIM
+    )
+    list(APPEND SHADER_BINARIES "${SHADER_BINARY}")
+endforeach()
+
+add_custom_target(shaders DEPENDS ${SHADER_BINARIES})
+add_dependencies(${PROJECT_NAME} shaders)
